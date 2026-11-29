@@ -31,6 +31,47 @@ offers**: [`pool`]({{< relref "pool.md" >}})'s `*Volume` satisfies it **verbatim
 `ReadOnly` is the read-only subset (a read-only file, a squashfs/iso9660 blob, a
 read-only NBD export, an OCI image). Any `Device` also satisfies it.
 
+## `Borrowed` — a device on loan {#borrowed}
+
+Since v0.2.0. A library that serves a volume **another component owns** (an
+unlocked encrypted container whose plaintext must stay in its process, a pooled
+volume) takes a `Borrowed`: it can read, write and sync the device, and
+**cannot close it**.
+
+```go
+type Borrowed interface {
+    io.ReaderAt
+    io.WriterAt
+    Size() (int64, error)
+    Sync() error // may be expensive
+}
+
+func Lend(d Borrowed) Borrowed // same bytes, no Close
+func File(f *os.File) Borrowed // lend an open file; the caller closes it
+```
+
+Every `Device` already has this method set. `Lend` and `File` return types
+whose method set has no `Close`, so a type assertion to `io.Closer` fails.
+
+**Ownership contract**
+
+- The borrower never closes, wipes or releases the device. The lender stays the
+  authority over the stop order: unmount, server stop, filesystem close, then
+  commit and release.
+- The lender keeps the device usable until every borrower has stopped. After the
+  lender releases it, calls return an error; they do not panic.
+- `Sync` may be expensive (journal write plus fsyncs, a network round trip).
+  Call it when a client asked for durability, not after every write. `nil`
+  means every write that returned before the call is durable.
+- `Size` reports the current size; an error is not a size of zero. Read it once
+  and pass it on (for example to a filesystem's `OpenReader(r, size)`) unless
+  the device resizes.
+
+**Concurrency** follows [`io.ReaderAt`](https://pkg.go.dev/io#ReaderAt) and
+[`io.WriterAt`](https://pkg.go.dev/io#WriterAt): parallel `ReadAt`, and parallel
+`WriteAt` on non-overlapping ranges. Overlapping accesses are ordered by the
+borrower. `ReadAt` and `WriteAt` do not retain `p`.
+
 ## Optional capabilities {#optional-capabilities}
 
 A consumer type-asserts for these and degrades gracefully when a device does not
